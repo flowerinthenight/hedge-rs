@@ -77,9 +77,16 @@ jobs:
       env:
         GH_TOKEN: ${{ secrets.GH_TOKEN }}
       run: |
-        rustup target add x86_64-unknown-linux-gnu
-        cargo build --release --target=x86_64-unknown-linux-gnu
+        docker run --rm -v "$PWD:/work" -w /work amazonlinux:2023 bash -euo pipefail -c '
+          dnf install -y gcc gcc-c++ cmake make git
+          curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          export PATH="/root/.cargo/bin:$PATH"
+          cargo build --release --target=x86_64-unknown-linux-gnu
+        '
         cp -v target/x86_64-unknown-linux-gnu/release/example ./hedge-example
         cp -v target/x86_64-unknown-linux-gnu/release/example-cb ./hedge-example-cb
+        for bin in hedge-example hedge-example-cb; do
+          echo "Max GLIBC for ${bin}: $(objdump -T "${bin}" | grep -oE 'GLIBC_[0-9.]+' | sort -V | tail -n 1 || true)"
+        done
         tar czvf hedge-${GITHUB_REF_NAME}-x86_64-linux.tar.gz hedge-example hedge-example-cb
         gh release create ${GITHUB_REF_NAME} ./*.tar.gz --generate-notes
