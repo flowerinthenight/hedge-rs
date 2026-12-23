@@ -1,13 +1,12 @@
 [package]
-name = "example"
+name = "example-cb"
 version = { workspace = true }
 edition = { workspace = true }
 
 [dependencies]
 anyhow = { workspace = true }
 env_logger = { workspace = true }
-hedge_rs = { path = "../hedge" }
+hedge_rs = { path = "../../hedge", default-features = false, features = ["clockbound"] }
 log = { workspace = true }
-rustls = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }

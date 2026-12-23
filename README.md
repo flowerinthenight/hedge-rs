@@ -1,4 +1,4 @@
-[![main](https://github.com/flowerinthenight/hedge-rs/actions/workflows/main.yml/badge.svg)](https://github.com/flowerinthenight/hedge-rs/actions/workflows/main.yml)
+[![default](https://github.com/flowerinthenight/hedge-rs/actions/workflows/default.yml/badge.svg)](https://github.com/flowerinthenight/hedge-rs/actions/workflows/default.yml)
 [![Crates.io](https://img.shields.io/crates/v/hedge_rs)](https://crates.io/crates/hedge_rs)
 
 ## hedge-rs
