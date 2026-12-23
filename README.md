@@ -24,7 +24,10 @@ Both backend features are optional. `spanner` is enabled by default for backward
 hedge_rs = "1.3"
 
 # AWS ClockBound 3.0 + PostgreSQL only (no GCP/Spanner deps)
-hedge_rs = { version = "1.3", default-features = false, features = ["clockbound"] }
+[dependencies.hedge_rs]
+version = "1.3"
+default-features = false
+features = ["clockbound"]
 
 # Both backends enabled
 hedge_rs = { version = "1.3", features = ["clockbound"] }
@@ -98,7 +101,8 @@ docker run --rm -d --name hedge-pg \
   -p 5432:5432 postgres:16-alpine
 
 POSTGRES_DSN="postgres://postgres:postgres@localhost:5432/hedge" \
-  cargo test -p hedge_rs --no-default-features --features clockbound --test postgres_test -- --nocapture
+  cargo test -p hedge_rs --no-default-features --features clockbound \
+    --test postgres_test -- --nocapture
 ```
 
 ### Spanner emulator integration test
