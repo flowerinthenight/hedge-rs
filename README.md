@@ -21,13 +21,13 @@ Both backend features are optional. `spanner` is enabled by default for backward
 
 ```toml
 # Default: Cloud Spanner only (no clock-bound or postgres deps)
-hedge_rs = { git = "https://github.com/flowerinthenight/hedge-rs" }
+hedge_rs = "1.3"
 
 # AWS ClockBound 3.0 + PostgreSQL only (no GCP/Spanner deps)
-hedge_rs = { git = "https://github.com/flowerinthenight/hedge-rs", default-features = false, features = ["clockbound"] }
+hedge_rs = { version = "1.3", default-features = false, features = ["clockbound"] }
 
 # Both backends enabled
-hedge_rs = { git = "https://github.com/flowerinthenight/hedge-rs", features = ["clockbound"] }
+hedge_rs = { version = "1.3", features = ["clockbound"] }
 ```
 
 ## Usage (Spanner default)
