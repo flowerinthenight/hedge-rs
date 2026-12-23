@@ -1,18 +1,31 @@
-//! A cluster membership Rust library. It is built on [spindle-rs](https://github.com/flowerinthenight/spindle-rs), a
-//! distributed locking library built on [Cloud Spanner](https://cloud.google.com/spanner/) and
-//! [TrueTime](https://cloud.google.com/spanner/docs/true-time-external-consistency). It is a port (subset only) of
-//! the original [hedge](https://github.com/flowerinthenight/hedge), which is written in Go. Ported features include:
+//! A cluster membership and fleet orchestration Rust library built on
+//! [spindle-rs](https://github.com/flowerinthenight/spindle-rs), supporting two
+//! backends behind Cargo features:
 //!
-//! * Tracking of member nodes - good for clusters with sizes that can change dynamically overtime, such as [GCP MIGs](https://cloud.google.com/compute/docs/instance-groups#managed_instance_groups), and [Kubernetes Deployments](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/);
-//! * Leader election - the cluster elects and maintains a single leader node at all times;
-//! * List of members - get a list of all member nodes at any time;
-//! * Send - any member node can send messages to the leader at any time; and
-//! * Broadcast - any member node can broadcast messages to all nodes at any time.
+//! - `spanner` (default): [Cloud Spanner](https://cloud.google.com/spanner/) and TrueTime.
+//! - `clockbound`: PostgreSQL (including Aurora PostgreSQL and Aurora DSQL) and
+//!   [AWS ClockBound](https://github.com/aws/clock-bound) 3.0.
+//!
+//! Ported features include:
+//!
+//! - Dynamic cluster membership tracking with `members()` and `members_changed_handler`.
+//! - Leader election with monotonic fencing tokens and cancellable leader tokens.
+//! - Unary leader-routed `send()` using persistent pooled TCP connections.
+//! - Concurrent pooled `broadcast()` with optional node targeting and timeout overrides.
 
-pub mod hedge;
+pub mod common;
+mod core;
+mod pool;
 mod protocol;
 
-pub use hedge::{Broadcast, Comms, Op, OpBuilder};
+pub use common::{
+    BroadcastArgs, BroadcastOutput, Error, LeaderCallback, LeaderState, MembersChangedHandler, MsgHandler,
+};
 
-#[macro_use(defer)]
-extern crate scopeguard;
+#[cfg(feature = "spanner")]
+pub mod spanner;
+#[cfg(feature = "spanner")]
+pub use spanner::{Op, OpBuilder};
+
+#[cfg(feature = "clockbound")]
+pub mod clockbound;

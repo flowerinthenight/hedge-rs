@@ -1,158 +1,146 @@
-use anyhow::Result;
-use ctrlc;
-use hedge_rs::*;
-use log::*;
-use std::{
-    env,
-    fmt::Write as _,
-    io::{BufReader, prelude::*},
+use std::{env, time::Duration};
+
+use anyhow::{Result, bail};
+use hedge_rs::Op;
+use log::{error, info};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
-    sync::{
-        Arc, Mutex,
-        mpsc::{Receiver, Sender, channel},
-    },
-    thread,
 };
+use tokio_util::sync::CancellationToken;
 
-fn main() -> Result<()> {
+#[tokio::main]
+async fn main() -> Result<()> {
     env_logger::init();
-    let args: Vec<String> = env::args().collect();
-
-    if args.len() < 5 {
-        error!("provide the db, table, id, and test host:port args");
-        return Ok(());
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.len() < 4 {
+        bail!("usage: example <spanner_db> <table> <host:port> <ctl_host:port>");
     }
 
-    let (tx, rx) = channel();
-    ctrlc::set_handler(move || tx.send(()).unwrap())?;
+    let db = args[0].clone();
+    let table = args[1].clone();
+    let id = args[2].clone();
+    let ctl_addr = args[3].clone();
 
-    // We will use this channel for the 'send' and 'broadcast' features.
-    // Use Sender as inputs, then we read replies through the Receiver.
-    let (tx_comms, rx_comms): (Sender<Comms>, Receiver<Comms>) = channel();
-
-    let op = Arc::new(Mutex::new(
-        OpBuilder::new()
-            .db(args[1].clone())
-            .table(args[2].clone())
-            .name("hedge-rs".to_string())
-            .id(args[3].to_string())
-            .lease_ms(3_000)
-            .tx_comms(Some(tx_comms.clone()))
-            .build(),
-    ));
-
-    {
-        op.lock().unwrap().run()?;
-    }
-
-    // Start a new thread that will serve as handlers for both send() and broadcast() APIs.
-    let id_handler = args[3].clone();
-    thread::spawn(move || {
-        loop {
-            match rx_comms.recv() {
-                Ok(v) => match v {
-                    // This is our 'send' handler. When we are leader, we reply to all
-                    // messages coming from other nodes using the send() API here.
-                    Comms::ToLeader { msg, tx } => {
-                        let msg_s = String::from_utf8(msg).unwrap();
-                        info!("[send()] received: {msg_s}");
-
-                        // Send our reply back using 'tx'.
-                        let mut reply = String::new();
-                        write!(&mut reply, "echo '{msg_s}' from leader:{}", id_handler.to_string()).unwrap();
-                        tx.send(reply.as_bytes().to_vec()).unwrap();
-                    }
-                    // This is our 'broadcast' handler. When a node broadcasts a message,
-                    // through the broadcast() API, we reply here.
-                    Comms::Broadcast { msg, tx } => {
-                        let msg_s = String::from_utf8(msg).unwrap();
-                        info!("[broadcast()] received: {msg_s}");
-
-                        // Send our reply back using 'tx'.
-                        let mut reply = String::new();
-                        write!(&mut reply, "echo '{msg_s}' from {}", id_handler.to_string()).unwrap();
-                        tx.send(reply.as_bytes().to_vec()).unwrap();
-                    }
-                    Comms::OnLeaderChange(state) => {
-                        info!("leader state change: {state}");
-                    }
-                },
-                Err(e) => {
-                    error!("{e}");
-                    continue;
-                }
+    let id_ldr = id.clone();
+    let id_bc = id.clone();
+    let id_cb = id.clone();
+    let op = Op::builder()
+        .db(db)
+        .table(table)
+        .name("hedge-rs")
+        .id(id.clone())
+        .duration(10)
+        .sync_interval(Duration::from_secs(5))
+        .debug(true)
+        .leader_callback(move |_, state| {
+            info!("[{id_cb}] leader={} token={}", state.leader, state.token);
+        })
+        .leader_handler(move |msg| {
+            let id = id_ldr.clone();
+            async move {
+                let s = String::from_utf8_lossy(&msg);
+                info!("[send] received: {s}");
+                Ok(format!("echo '{s}' from leader:{id}").into_bytes())
             }
-        }
-    });
+        })
+        .broadcast_handler(move |msg| {
+            let id = id_bc.clone();
+            async move {
+                let s = String::from_utf8_lossy(&msg);
+                info!("[broadcast] received: {s}");
+                Ok(format!("echo '{s}' from {id}").into_bytes())
+            }
+        })
+        .members_changed_handler(|diff| async move {
+            info!("[members] changed by {diff}");
+        })
+        .build()?;
 
-    // Starts a new thread for our test TCP server. Messages that start with 'q' will cause the
-    // server thread to terminate. Messages that begin with 'send' will send that message to
-    // the current leader. Finally, messages that begin with 'broadcast' will broadcast that
-    // message to all nodes in the group.
-    let op_tcp = op.clone();
-    let host_port = args[4].clone();
-    thread::spawn(move || {
-        let listen = TcpListener::bind(host_port.to_string()).unwrap();
-        for stream in listen.incoming() {
-            match stream {
-                Err(_) => break,
-                Ok(v) => {
-                    let mut reader = BufReader::new(&v);
-                    let mut msg = String::new();
-                    reader.read_line(&mut msg).unwrap();
+    let cancel = CancellationToken::new();
+    let handle = op.run(cancel.clone()).await?;
 
-                    if msg.starts_with("q") {
+    let ctl_op = op.clone();
+    let ctl_cancel = cancel.clone();
+    tokio::spawn(async move {
+        let listener = match TcpListener::bind(&ctl_addr).await {
+            Ok(l) => l,
+            Err(e) => {
+                error!("control server bind failed on {ctl_addr}: {e}");
+                return;
+            }
+        };
+        info!("control server listening on {ctl_addr}");
+
+        loop {
+            let (mut stream, _) = tokio::select! {
+                _ = ctl_cancel.cancelled() => break,
+                res = listener.accept() => match res {
+                    Ok(v) => v,
+                    Err(e) => {
+                        error!("control accept failed: {e}");
                         break;
                     }
-
-                    if msg.starts_with("send") {
-                        let send = msg[..msg.len() - 1].to_string();
-                        match op_tcp.lock().unwrap().send(send.as_bytes().to_vec()) {
-                            Ok(v) => info!("reply from leader: {}", String::from_utf8(v).unwrap()),
-                            Err(e) => error!("send failed: {e}"),
-                        }
-
-                        continue;
-                    }
-
-                    if msg.starts_with("broadcast") {
-                        let (tx_reply, rx_reply): (Sender<Broadcast>, Receiver<Broadcast>) = channel();
-                        let send = msg[..msg.len() - 1].to_string();
-                        op_tcp
-                            .lock()
-                            .unwrap()
-                            .broadcast(send.as_bytes().to_vec(), tx_reply)
-                            .unwrap();
-
-                        // Read through all the replies from all nodes. An empty
-                        // id or message marks the end of the streaming reply.
-                        loop {
-                            match rx_reply.recv().unwrap() {
-                                Broadcast::ReplyStream { id, msg, error } => {
-                                    if id == "" || msg.len() == 0 {
-                                        break;
-                                    }
-
-                                    if error {
-                                        error!("{:?}", String::from_utf8(msg).unwrap());
-                                    } else {
-                                        info!("{:?}", String::from_utf8(msg).unwrap());
-                                    }
-                                }
-                            }
-                        }
-
-                        continue;
-                    }
-
-                    info!("{msg:?} not supported");
                 }
             };
+
+            let mut line = String::new();
+            let mut reader = BufReader::new(&mut stream);
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let cmd = line.trim();
+            let reply = if let Some(payload) = cmd.strip_prefix("send ") {
+                match ctl_op.send(payload.as_bytes()).await {
+                    Ok(bytes) => format!("ok: {}\n", String::from_utf8_lossy(&bytes)),
+                    Err(e) => format!("err: {e}\n"),
+                }
+            } else if let Some(payload) = cmd.strip_prefix("broadcast ") {
+                let outs = ctl_op.broadcast(payload.as_bytes(), None).await;
+                let mut out = String::new();
+                for o in outs {
+                    match o.error {
+                        Some(err) => out.push_str(&format!("{} err: {err}\n", o.id)),
+                        None => out.push_str(&format!("{} ok: {}\n", o.id, String::from_utf8_lossy(&o.reply))),
+                    }
+                }
+                out
+            } else if cmd == "members" {
+                format!("{}\n", ctl_op.members().join(","))
+            } else if cmd == "leader" {
+                match ctl_op.leader().await {
+                    Ok(l) => format!("{l}\n"),
+                    Err(e) => format!("err: {e}\n"),
+                }
+            } else if cmd == "q" {
+                ctl_cancel.cancel();
+                "bye\n".to_string()
+            } else {
+                "commands: send <msg>, broadcast <msg>, members, leader, q\n".to_string()
+            };
+            let _ = stream.write_all(reply.as_bytes()).await;
         }
     });
 
-    rx.recv()?; // wait for Ctrl-C
-    op.lock().unwrap().close();
-
+    wait_for_shutdown().await;
+    cancel.cancel();
+    let _ = handle.await;
+    info!("[{id}] shut down");
     Ok(())
+}
+
+async fn wait_for_shutdown() {
+    #[cfg(unix)]
+    {
+        let mut term =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }

@@ -1,4 +1,3 @@
----
 name: main
 
 on:
@@ -19,15 +18,59 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
-    - name: 'Build example'
+    - name: 'Build workspace'
       if: ${{ ! startsWith(github.event.ref, 'refs/tags/v') }}
       run: |
-        cargo build
+        cargo build --workspace
 
-    - name: 'Run tests'
+    - name: 'Check clippy (default spanner feature)'
       if: ${{ ! startsWith(github.event.ref, 'refs/tags/v') }}
       run: |
-        cargo test
+        cargo clippy --all-targets -- -D warnings
+
+    - name: 'Check clippy (clockbound feature only)'
+      if: ${{ ! startsWith(github.event.ref, 'refs/tags/v') }}
+      run: |
+        cargo clippy -p hedge_rs --all-targets --no-default-features --features clockbound -- -D warnings
+
+    - name: 'Check clippy (all features)'
+      if: ${{ ! startsWith(github.event.ref, 'refs/tags/v') }}
+      run: |
+        cargo clippy --all-targets --all-features -- -D warnings
+
+    - name: 'Start Spanner Emulator'
+      if: ${{ ! startsWith(github.event.ref, 'refs/tags/v') }}
+      run: |
+        docker run -d -p 9010:9010 -p 9020:9020 gcr.io/cloud-spanner-emulator/emulator:latest
+        echo "Waiting for Spanner Emulator to start..."
+        while ! nc -z localhost 9010; do
+          sleep 1
+        done
+        echo "Spanner Emulator is up and running."
+
+    - name: 'Start PostgreSQL'
+      if: ${{ ! startsWith(github.event.ref, 'refs/tags/v') }}
+      run: |
+        docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=hedge postgres:16-alpine
+        echo "Waiting for PostgreSQL to start..."
+        while ! nc -z localhost 5432; do
+          sleep 1
+        done
+        echo "PostgreSQL is up and running."
+
+    - name: 'Run Spanner tests'
+      if: ${{ ! startsWith(github.event.ref, 'refs/tags/v') }}
+      run: |
+        cargo test -p hedge_rs -- --nocapture
+      env:
+        SPANNER_EMULATOR_HOST: localhost:9010
+
+    - name: 'Run ClockBound + PostgreSQL tests'
+      if: ${{ ! startsWith(github.event.ref, 'refs/tags/v') }}
+      run: |
+        cargo test -p hedge_rs --no-default-features --features clockbound -- --nocapture
+      env:
+        POSTGRES_DSN: postgres://postgres:postgres@localhost:5432/hedge
 
     - name: 'Release from tags'
       if: startsWith(github.event.ref, 'refs/tags/v')
@@ -37,5 +80,6 @@ jobs:
         rustup target add x86_64-unknown-linux-gnu
         cargo build --release --target=x86_64-unknown-linux-gnu
         cp -v target/x86_64-unknown-linux-gnu/release/example ./hedge-example
-        tar czvf hedge-${GITHUB_REF_NAME}-x86_64-linux.tar.gz hedge-example
+        cp -v target/x86_64-unknown-linux-gnu/release/example-cb ./hedge-example-cb
+        tar czvf hedge-${GITHUB_REF_NAME}-x86_64-linux.tar.gz hedge-example hedge-example-cb
         gh release create ${GITHUB_REF_NAME} ./*.tar.gz --generate-notes

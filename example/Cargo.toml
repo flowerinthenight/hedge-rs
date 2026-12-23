@@ -4,9 +4,10 @@ version = { workspace = true }
 edition = { workspace = true }
 
 [dependencies]
-hedge_rs = { path = "../hedge" }
-env_logger = { workspace = true }
-log = { workspace = true }
-ctrlc = { workspace = true }
 anyhow = { workspace = true }
+env_logger = { workspace = true }
+hedge_rs = { path = "../hedge" }
+log = { workspace = true }
 rustls = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }

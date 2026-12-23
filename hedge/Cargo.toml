@@ -1,6 +1,6 @@
 [package]
 name = "hedge_rs"
-description = "A cluster membership library built on spindle-rs."
+description = "A cluster membership library built on spindle-rs supporting Cloud Spanner (TrueTime) and PostgreSQL (AWS ClockBound)."
 version = { workspace = true }
 edition = { workspace = true }
 authors = { workspace = true }
@@ -8,15 +8,38 @@ license = { workspace = true }
 repository = { workspace = true }
 keywords = { workspace = true }
 
+[features]
+default = ["spanner"]
+spanner = [
+    "spindle_rs/spanner",
+    "dep:google-cloud-spanner",
+    "dep:google-cloud-googleapis",
+]
+clockbound = [
+    "spindle_rs/clockbound",
+    "dep:deadpool-postgres",
+    "dep:tokio-postgres",
+]
+
 [dependencies]
-tokio = { workspace = true }
-exp_backoff = { workspace = true }
-log = { workspace = true }
-time = { workspace = true }
-scopeguard = { workspace = true }
-uuid = { workspace = true }
-anyhow = { workspace = true }
-crossbeam-channel = { workspace = true }
-spindle_rs = { workspace = true }
-num_cpus = { workspace = true }
+async-trait = { workspace = true }
 base64ct = { workspace = true }
+deadpool-postgres = { workspace = true, optional = true }
+google-cloud-googleapis = { workspace = true, optional = true }
+google-cloud-spanner = { workspace = true, optional = true }
+log = { workspace = true }
+serde_json = { workspace = true }
+spindle_rs = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-postgres = { workspace = true, optional = true }
+tokio-util = { workspace = true }
+uuid = { workspace = true }
+
+[[test]]
+name = "postgres_test"
+required-features = ["clockbound"]
+
+[[test]]
+name = "spanner_emulator_test"
+required-features = ["spanner"]
